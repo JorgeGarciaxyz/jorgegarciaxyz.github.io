@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Builds the site into a temp folder and checks that the running dev server
+# serves every page, internal link and asset from it.
+#
+# Usage: start `bundle exec jekyll serve`, then run `bin/verify`.
+#        BASE_URL=http://localhost:4001 bin/verify   for another port.
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+base_url="${BASE_URL:-http://localhost:4000}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+site="$tmp/site"
+log="$tmp/build.log"
+failures=0
+
+pass() { printf 'PASS  %s\n' "$1"; }
+warn() { printf 'WARN  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; failures=$((failures + 1)); }
+
+# Build without touching _site or .jekyll-cache, which the dev server uses.
+if bundle exec jekyll build --destination "$site" --disable-disk-cache >"$log" 2>&1; then
+  pass "jekyll build"
+else
+  cat "$log"
+  fail "jekyll build (log above)"
+  exit 1
+fi
+
+warnings="$(grep -iE 'warning|deprecation:' "$log" | sort | uniq -c)"
+if [ -n "$warnings" ]; then
+  warn "build printed warnings (run \`bundle exec jekyll build\` to see where):"
+  printf '%s\n' "$warnings"
+fi
+
+for scss in assets/css/*.scss; do
+  css="${scss%.scss}.css"
+  if [ ! -s "$site/$css" ]; then
+    fail "$css is missing or empty"
+  elif grep -qE '@use|@import|\$[A-Za-z_-]' "$site/$css"; then
+    fail "$css still contains @use, @import or a \$variable"
+  else
+    pass "$css compiled"
+  fi
+done
+
+if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$base_url/")" = "000" ]; then
+  fail "no server at $base_url (start it with \`bundle exec jekyll serve\`)"
+  exit 1
+fi
+
+# Every built page, plus every internal href/src/data those pages reference.
+paths="$(
+  cd "$site"
+  find . -name '*.html' | while read -r page; do
+    page="${page#.}"
+    dir="$(dirname "$page")"
+    dir="${dir%/}"
+    echo "$page"
+    grep -oE '(href|src|data)="[^"]*"' ".$page" |
+      sed -E 's/^(href|src|data)="//; s/"$//; s/[?#].*//' |
+      while read -r link; do
+        case "$link" in
+          ('' | //* | *:*) ;; # fragment-only, protocol-relative, or external
+          (/*) echo "$link" ;;
+          (*) echo "$dir/$link" ;;
+        esac
+      done
+  done | sort -u
+)"
+
+before=$failures
+checked=0
+while read -r path; do
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$base_url$path")"
+  checked=$((checked + 1))
+  [ "$code" = "200" ] || fail "$path returned $code"
+done <<EOF
+$paths
+EOF
+[ "$failures" -eq "$before" ] && pass "$checked pages, links and assets returned 200 from $base_url"
+
+if [ "$failures" -gt 0 ]; then
+  echo "$failures check(s) failed"
+  exit 1
+fi
+echo "All checks passed"
