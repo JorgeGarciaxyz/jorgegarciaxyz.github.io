@@ -13,3 +13,12 @@ kramdown:
   input: GFM
   auto_ids: true
   syntax_highlighter: rouge
+
+# Files kept out of the built site. GitHub Pages runs Jekyll 3, where this
+# list replaces the default excludes, so Gemfile and Gemfile.lock are listed too.
+exclude:
+  - CLAUDE.md
+  - README.md
+  - bin/
+  - Gemfile
+  - Gemfile.lock
